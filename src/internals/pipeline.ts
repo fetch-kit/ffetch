@@ -325,7 +325,8 @@ async function executeRequest(
       const effectiveRetryDecision = (ctx: RetryContext) => {
         if (
           ctx.error instanceof TimeoutError &&
-          (controller.signal.aborted ||
+          (ctx.error.timeoutScope === 'total' ||
+            controller.signal.aborted ||
             userSignal?.aborted ||
             timeoutSignal?.aborted)
         ) {

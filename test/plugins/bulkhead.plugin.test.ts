@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createClient } from '../../src/client.js'
-import { AbortError, BulkheadFullError } from '../../src/error.js'
+import { AbortError, BulkheadFullError, TimeoutError } from '../../src/error.js'
 import type { PluginRequestContext } from '../../src/plugins.js'
 import { bulkheadPlugin } from '../../src/plugins/bulkhead.js'
 
@@ -61,6 +61,43 @@ describe('bulkhead plugin', () => {
     queuedController.abort(new Error('cancel standalone queue entry'))
 
     await expect(queued).rejects.toBeInstanceOf(AbortError)
+    resolveActive(new Response('ok'))
+    await expect(active).resolves.toBeInstanceOf(Response)
+  })
+
+  it('marks an already-timed-out queued request as total-scoped', async () => {
+    let resolveActive!: (response: Response) => void
+    const next = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveActive = resolve
+        })
+    )
+    const plugin = bulkheadPlugin({ maxConcurrent: 1, maxQueue: 1 })
+    const dispatch = plugin.wrapDispatch!(next)
+
+    const active = dispatch(
+      pluginContext(
+        'https://example.com/bulkhead-active',
+        new AbortController().signal
+      )
+    )
+
+    const timeoutController = new AbortController()
+    timeoutController.abort(new DOMException('Timed out', 'TimeoutError'))
+    const queuedContext = pluginContext(
+      'https://example.com/bulkhead-timed-out',
+      timeoutController.signal
+    )
+    queuedContext.metadata.signals = {
+      timeout: timeoutController.signal,
+      combined: timeoutController.signal,
+    }
+
+    await expect(dispatch(queuedContext)).rejects.toSatisfy(
+      (err) => err instanceof TimeoutError && err.timeoutScope === 'total'
+    )
+
     resolveActive(new Response('ok'))
     await expect(active).resolves.toBeInstanceOf(Response)
   })

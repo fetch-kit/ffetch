@@ -92,7 +92,9 @@ describe('dedupe plugin parity', () => {
       )
     )
 
-    await expect(waiter).rejects.toBeInstanceOf(TimeoutError)
+    await expect(waiter).rejects.toSatisfy(
+      (err) => err instanceof TimeoutError && err.timeoutScope === 'total'
+    )
     deferred.resolve(new Response('ok'))
     await expect(active).resolves.toBeInstanceOf(Response)
   })

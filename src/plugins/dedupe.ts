@@ -56,7 +56,11 @@ export function dedupePlugin(options: DedupePluginOptions = {}): ClientPlugin {
       return new AbortError('Request was aborted by user', signals.user.reason)
     }
     if (signals.timeout?.aborted) {
-      return new TimeoutError('signal timed out', signals.timeout.reason)
+      return new TimeoutError(
+        'signal timed out',
+        signals.timeout.reason,
+        'total'
+      )
     }
     const signal = signals.combined ?? ctx.request.signal
     return new AbortError('Request was aborted', signal.reason)

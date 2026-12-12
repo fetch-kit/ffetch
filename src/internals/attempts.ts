@@ -145,7 +145,7 @@ export function cancelledSignalError(
     if (userSignal?.aborted) {
       return new AbortError('Request was aborted by user')
     } else if (timeoutSignal?.aborted) {
-      return new TimeoutError('signal timed out')
+      return new TimeoutError('signal timed out', timeoutSignal.reason, 'total')
     } else {
       return new AbortError('Request was aborted', dispatchSignal.reason)
     }
@@ -193,10 +193,16 @@ export function classifyAttemptFailure(
       return new AbortError('Request was aborted', err)
     }
     if (timeoutSignal?.aborted) {
-      return new TimeoutError('signal timed out', err, 'total')
+      const cause =
+        err instanceof TimeoutError ? (err.cause ?? timeoutSignal.reason) : err
+      return new TimeoutError('signal timed out', cause, 'total')
     }
     if (attemptTimeoutSignal?.aborted) {
-      return new TimeoutError('attempt timed out', err, 'attempt')
+      const cause =
+        err instanceof TimeoutError
+          ? (err.cause ?? attemptTimeoutSignal.reason)
+          : err
+      return new TimeoutError('attempt timed out', cause, 'attempt')
     }
     if (err instanceof TimeoutError || err instanceof AbortError) {
       // A custom fetchHandler may reject with the library's own errors. Preserve
@@ -285,25 +291,27 @@ export async function runAttempt(
         ])
       : signals.dispatchSignal
 
-    let timeoutPromise: Promise<Response> | undefined
-    if (managedAttemptTimeout) {
-      timeoutPromise = new Promise<Response>((_resolve, reject) => {
+    let cancellationPromise: Promise<Response> | undefined
+    let removeCancellationListener: (() => void) | undefined
+    let cancellationWon = false
+
+    if (dispatchSignal) {
+      cancellationPromise = new Promise<Response>((_resolve, reject) => {
         const onAbort = () => {
-          reject(
-            new TimeoutError(
-              'attempt timed out',
-              managedAttemptTimeout.signal.reason,
-              'attempt'
-            )
-          )
+          cancellationWon = true
+          const cancellation =
+            cancelledSignalError(attemptSignals) ??
+            new AbortError('Request was aborted', dispatchSignal.reason)
+          reject(cancellation)
         }
-        if (managedAttemptTimeout.signal.aborted) {
+
+        if (dispatchSignal.aborted) {
           onAbort()
-          return
+        } else {
+          dispatchSignal.addEventListener('abort', onAbort, { once: true })
+          removeCancellationListener = () =>
+            dispatchSignal.removeEventListener('abort', onAbort)
         }
-        managedAttemptTimeout.signal.addEventListener('abort', onAbort, {
-          once: true,
-        })
       })
     }
 
@@ -318,8 +326,19 @@ export async function runAttempt(
               body: attempt.body.slice(),
             })
       const handlerPromise = attempt.handler(reqWithSignal)
-      const response = timeoutPromise
-        ? await Promise.race([handlerPromise, timeoutPromise])
+
+      if (managedAttemptTimeout) {
+        void handlerPromise
+          .then((response) => {
+            if (cancellationWon && response.body) {
+              void response.body.cancel().catch(() => {})
+            }
+          })
+          .catch(() => {})
+      }
+
+      const response = cancellationPromise
+        ? await Promise.race([handlerPromise, cancellationPromise])
         : await handlerPromise
       context.metadata.retry.lastResponse = response
       return response
@@ -327,6 +346,7 @@ export async function runAttempt(
       context.metadata.retry.lastError = err
       throw classifyAttemptFailure(err, attemptSignals)
     } finally {
+      removeCancellationListener?.()
       managedAttemptTimeout?.clear()
     }
   })
