@@ -46,6 +46,8 @@ const client = createClient({
 | Option             | Type                                                                                                       | Default                             | Description                                                                           |
 | ------------------ | ---------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------- |
 | `timeout`          | `number` (ms)                                                                                              | `5000`                              | Whole-request timeout in milliseconds. Use `0` to disable timeout.                    |
+| `attemptTimeout`   | `number` (ms)                                                                                              | `0`                                 | Per-attempt timeout in milliseconds. Use `0` to disable.                              |
+| `retryOnTimeout`   | `boolean`                                                                                                  | `false`                             | Allow the built-in retry policy to retry attempt timeout failures.                    |
 | `retries`          | `number`                                                                                                   | `0`                                 | Maximum retry attempts.                                                               |
 | `retryDelay`       | `number \| (ctx: { attempt, request, response, error }) => number`                                         | Exponential backoff + jitter        | Delay between retries.                                                                |
 | `shouldRetry`      | `(ctx: { attempt, request, response, error }) => boolean`                                                  | Retries on network errors, 5xx, 429 | Custom retry logic.                                                                   |
@@ -53,6 +55,8 @@ const client = createClient({
 | `hooks`            | `{ before, after, onError, onRetry, onTimeout, onAbort, onComplete, transformRequest, transformResponse }` | `{}`                                | Lifecycle hooks and transformers.                                                     |
 | `fetchHandler`     | `(input: RequestInfo \| URL, init?: RequestInit) => Promise<Response>`                                     | `global fetch`                      | Custom fetch-compatible implementation to wrap.                                       |
 | `plugins`          | `ClientPlugin[]`                                                                                           | `[]`                                | Optional plugin list. Use this for dedupe, circuit breaker, and third-party features. |
+
+`timeout` remains a whole-request cap. `attemptTimeout` starts immediately before each fetch handler invocation and is cleared when that attempt settles. `retryOnTimeout` enables the built-in retry policy only; a custom `shouldRetry` can allow or veto attempt timeout retries independently. Caller cancellation and an expired whole-request deadline always prevent retries.
 
 For advanced retry behavior (including `Retry-After` handling and custom delay/decision strategies), see [advanced.md -> Retry Strategies and Backoff](./advanced.md#retry-strategies-and-backoff).
 
@@ -357,6 +361,8 @@ client.pendingRequests // PendingRequest[]
 | Option             | Default Value / Logic                                                                           |
 | ------------------ | ----------------------------------------------------------------------------------------------- |
 | `timeout`          | `5000` ms                                                                                       |
+| `attemptTimeout`   | `0`                                                                                             |
+| `retryOnTimeout`   | `false`                                                                                         |
 | `retries`          | `0`                                                                                             |
 | `retryDelay`       | `({ attempt }) => 2 ** attempt * 200 + Math.random() * 100`                                     |
 | `shouldRetry`      | Retries on network errors, HTTP 5xx, or 429. Does not retry 4xx (except 429), abort, or timeout |

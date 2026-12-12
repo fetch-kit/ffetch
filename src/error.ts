@@ -9,8 +9,14 @@ class BaseError extends Error {
 }
 
 export class TimeoutError extends BaseError {
-  constructor(message = 'Request timed out', cause?: unknown) {
+  public timeoutScope?: 'attempt' | 'total'
+  constructor(
+    message = 'Request timed out',
+    cause?: unknown,
+    timeoutScope?: 'attempt' | 'total'
+  ) {
     super('TimeoutError', message, cause)
+    this.timeoutScope = timeoutScope
   }
 }
 

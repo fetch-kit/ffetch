@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { FFetchRequestInit } from '../../src/types.js'
 import { createClient } from '../../src/client.js'
+import { TimeoutError } from '../../src/error.js'
 
 function mockFetchImpl(
   responseOrImpl: Response | ((..._args: unknown[]) => unknown),
@@ -104,5 +105,47 @@ describe('FFetch per-request override', () => {
   it('type safety: does not allow invalid per-request keys', () => {
     // @ts-expect-error: testing type safety for invalid per-request key
     createClient()('http://x', { notARealOption: 123 })
+  })
+
+  it('overrides timeout per request', async () => {
+    const client = createClient({ timeout: 100 })
+    globalThis.fetch = vi.fn(async (): Promise<Response> => {
+      await new Promise<Response>(() => {})
+      return new Response('unreachable')
+    }) as unknown as typeof fetch
+
+    const start = Date.now()
+    await expect(
+      client('http://x', { timeout: 50 } as FFetchRequestInit)
+    ).rejects.toSatisfy(
+      (err) => err instanceof TimeoutError && err.timeoutScope === 'total'
+    )
+    expect(Date.now() - start).toBeLessThan(100)
+  })
+
+  it('overrides retryOnTimeout per request', async () => {
+    let calls = 0
+    globalThis.fetch = vi.fn(async () => {
+      calls++
+      if (calls < 3) await new Promise(() => {})
+      return new Response('ok')
+    }) as typeof fetch
+
+    const client = createClient({
+      attemptTimeout: 10,
+      retryOnTimeout: false,
+      retries: 0,
+      timeout: 1000,
+    })
+
+    await expect(
+      client('http://x', {
+        attemptTimeout: 10,
+        retryOnTimeout: true,
+        retries: 2,
+        retryDelay: 0,
+      } as FFetchRequestInit)
+    ).resolves.toBeInstanceOf(Response)
+    expect(calls).toBe(3)
   })
 })

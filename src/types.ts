@@ -20,6 +20,8 @@ export interface RetryContext {
 
 export interface CoreClientOptions {
   timeout?: number
+  attemptTimeout?: number
+  retryOnTimeout?: boolean
   retries?: number
   retryDelay?: number | ((ctx: RetryContext) => number)
   shouldRetry?: (ctx: RetryContext) => boolean
