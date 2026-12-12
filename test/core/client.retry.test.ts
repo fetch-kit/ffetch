@@ -3,6 +3,7 @@ import { createClient } from '../../src/client.js'
 import { AbortError, RetryLimitError, TimeoutError } from '../../src/error.js'
 import {
   cancelledSignalError,
+  classifyAttemptFailure,
   createAttemptState,
   runAttempt,
 } from '../../src/internals/attempts.js'
@@ -904,5 +905,66 @@ describe('Retry sequence', () => {
         dispatchSignal: attemptDispatch,
       })
     ).toMatchObject({ timeoutScope: 'attempt' })
+  })
+
+  it('preserves TimeoutError causes and plain rejections for attempt deadlines', () => {
+    const attemptController = new AbortController()
+    attemptController.abort()
+    const signals = {
+      controller: new AbortController(),
+      attemptTimeoutSignal: attemptController.signal,
+    }
+
+    const original = new DOMException('Timed out', 'TimeoutError')
+    const withCause = classifyAttemptFailure(
+      new TimeoutError('attempt timed out', original),
+      signals
+    )
+    expect(withCause).toMatchObject({
+      timeoutScope: 'attempt',
+      cause: original,
+    })
+
+    const withoutCause = classifyAttemptFailure(
+      new TimeoutError('attempt timed out'),
+      signals
+    )
+    expect(withoutCause).toMatchObject({ timeoutScope: 'attempt' })
+
+    const plain = new Error('handler rejection')
+    expect(classifyAttemptFailure(plain, signals)).toMatchObject({
+      timeoutScope: 'attempt',
+      cause: plain,
+    })
+  })
+
+  it('runs the no-dispatch-signal outcome path directly', async () => {
+    const context = {
+      request: new Request('https://example.com'),
+      init: {},
+      state: Object.create(null),
+      metadata: {
+        startedAt: Date.now(),
+        timeoutMs: 0,
+        signals: {},
+        retry: { configuredRetries: 0, configuredDelay: 0, attempt: 0 },
+      },
+    } as PluginRequestContext
+
+    await expect(
+      runAttempt(
+        {
+          request: context.request,
+          body: null,
+          context,
+          signals: { controller: new AbortController() },
+          attemptTimeout: 0,
+          plugins: [],
+          handler: async () => new Response('direct'),
+          state: createAttemptState(),
+        },
+        1
+      )
+    ).resolves.toBeInstanceOf(Response)
   })
 })

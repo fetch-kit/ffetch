@@ -308,9 +308,7 @@ export async function runAttempt(
     if (dispatchSignal) {
       cancellationOutcome = new Promise((resolve) => {
         const onAbort = () => {
-          const cancellation =
-            cancelledSignalError(attemptSignals) ??
-            new AbortError('Request was aborted', dispatchSignal.reason)
+          const cancellation = cancelledSignalError(attemptSignals)!
           resolve({ kind: 'cancellation', error: cancellation })
         }
 
