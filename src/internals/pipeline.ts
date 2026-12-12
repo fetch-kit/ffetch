@@ -13,7 +13,7 @@ import type {
   PluginRequestPromiseExtensionBase,
 } from '../plugins.js'
 import type { RetryDelay } from '../retry.js'
-import { AbortError, RetryLimitError } from '../error.js'
+import { AbortError, RetryLimitError, TimeoutError } from '../error.js'
 import { isCoreError, isHttpErrorStatus } from './core-error.js'
 import { canReplayBody, captureReplayableBody } from './replay-body.js'
 import { runRetrySequence } from './retry-execution.js'
@@ -45,6 +45,12 @@ type AnyPlugin = ClientPlugin<
 export interface PipelineDefaults {
   /** How long a request may take before it times out, in milliseconds. */
   timeout: number
+  /** How long a physical attempt may run, in milliseconds. */
+  attemptTimeout: number
+  /** Whether the built-in policy retries attempt deadlines. */
+  retryOnTimeout: boolean
+  /** Whether the client-level retry policy was explicitly customized. */
+  customShouldRetry: boolean
   /** How many times a failed attempt is re-sent. */
   retries: number
   /** How long to wait before an attempt is re-sent. */
@@ -133,6 +139,10 @@ async function executeRequest(
       : defaults.retryDelay
   const effectiveShouldRetry = init.shouldRetry ?? defaults.shouldRetry
   const effectiveTimeout = init.timeout ?? defaults.timeout
+  const effectiveAttemptTimeout = init.attemptTimeout ?? defaults.attemptTimeout
+  const effectiveRetryOnTimeout = init.retryOnTimeout ?? defaults.retryOnTimeout
+  const effectiveCustomShouldRetry =
+    typeof init.shouldRetry !== 'undefined' || defaults.customShouldRetry
   const effectiveThrowOnHttpError =
     typeof init.throwOnHttpError !== 'undefined'
       ? init.throwOnHttpError
@@ -306,9 +316,34 @@ async function executeRequest(
         body: attemptBody,
         context: dispatchCtx,
         signals,
+        attemptTimeout: effectiveAttemptTimeout,
         plugins,
         handler: init.fetchHandler ?? runtime.fetchHandler ?? fetch,
         state,
+      }
+
+      const effectiveRetryDecision = (ctx: RetryContext) => {
+        if (
+          ctx.error instanceof TimeoutError &&
+          (controller.signal.aborted ||
+            userSignal?.aborted ||
+            timeoutSignal?.aborted)
+        ) {
+          return false
+        }
+
+        if (ctx.error instanceof TimeoutError && effectiveCustomShouldRetry) {
+          return effectiveShouldRetry(ctx)
+        }
+
+        if (
+          ctx.error instanceof TimeoutError &&
+          ctx.error.timeoutScope === 'attempt'
+        ) {
+          return effectiveRetryOnTimeout
+        }
+
+        return effectiveShouldRetry(ctx)
       }
 
       let res: Response
@@ -322,7 +357,7 @@ async function executeRequest(
           delay: effectiveRetryDelay,
           request: requestForAttempt,
           metadata: dispatchCtx.metadata.retry,
-          decide: effectiveShouldRetry,
+          decide: effectiveRetryDecision,
           onRetry: hooks.onRetry,
           local: (run) => runLocal(state, dispatchCtx, run),
           signal: dispatchSignal,

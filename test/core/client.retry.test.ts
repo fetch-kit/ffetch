@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createClient } from '../../src/client.js'
-import { AbortError, RetryLimitError } from '../../src/error.js'
+import { AbortError, RetryLimitError, TimeoutError } from '../../src/error.js'
 
 /**
  * The retry sequence the pipeline runs: which attempt is re-sent, in which
@@ -437,5 +437,91 @@ describe('Retry sequence', () => {
         shouldRetryResult: undefined,
       },
     ])
+  })
+
+  it('retries an attempt timeout only when retryOnTimeout is enabled', async () => {
+    let calls = 0
+    global.fetch = vi.fn().mockImplementation(async (_input, _init) => {
+      calls++
+      if (calls === 1) {
+        await new Promise(() => {})
+      }
+      return new Response('ok')
+    })
+
+    const f = createClient({
+      attemptTimeout: 10,
+      retryOnTimeout: true,
+      retries: 1,
+      retryDelay: 0,
+      timeout: 1000,
+    })
+
+    const response = await f('https://example.com/attempt-retry')
+    expect(response.status).toBe(200)
+    expect(calls).toBe(2)
+  })
+
+  it('lets a custom policy allow timeout retries when retryOnTimeout is false', async () => {
+    let calls = 0
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls++
+      if (calls === 1) throw new TimeoutError('legacy handler timeout')
+      return new Response('ok')
+    })
+
+    const f = createClient({
+      retryOnTimeout: false,
+      retries: 1,
+      retryDelay: 0,
+      shouldRetry: (ctx) => ctx.error instanceof TimeoutError,
+    })
+
+    const response = await f('https://example.com/custom-legacy-timeout')
+    expect(response.status).toBe(200)
+    expect(calls).toBe(2)
+  })
+
+  it('lets a custom policy veto an attempt timeout even with retryOnTimeout enabled', async () => {
+    let calls = 0
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls++
+      await new Promise(() => {})
+    })
+
+    const f = createClient({
+      attemptTimeout: 10,
+      retryOnTimeout: true,
+      retries: 2,
+      retryDelay: 0,
+      timeout: 1000,
+      shouldRetry: () => false,
+    })
+
+    await expect(
+      f('https://example.com/custom-veto-attempt')
+    ).rejects.toSatisfy(
+      (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
+    )
+    expect(calls).toBe(1)
+  })
+
+  it('does not retry when the total deadline expires during retry backoff', async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue(new Response('busy', { status: 503 }))
+
+    const f = createClient({
+      timeout: 20,
+      retries: 1,
+      retryDelay: 100,
+      shouldRetry: (ctx) => ctx.response?.status === 503,
+      retryOnTimeout: true,
+    })
+
+    await expect(
+      f('https://example.com/total-during-backoff')
+    ).rejects.toBeInstanceOf(TimeoutError)
+    expect(global.fetch).toHaveBeenCalledTimes(1)
   })
 })

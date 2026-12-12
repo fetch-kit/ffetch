@@ -40,3 +40,25 @@ export function isSignalAborted(
 ): boolean {
   return signal?.aborted === true
 }
+
+export type ManagedTimeoutSignal = {
+  signal: AbortSignal
+  clear: () => void
+}
+
+export function createManagedTimeoutSignal(
+  timeout: number
+): ManagedTimeoutSignal {
+  const controller = new AbortController()
+  let reason: unknown
+  try {
+    reason = new DOMException('Timed out', 'TimeoutError')
+  } catch {
+    reason = undefined
+  }
+  const timeoutId = setTimeout(() => {
+    controller.abort(reason)
+  }, timeout)
+  const clear = () => clearTimeout(timeoutId)
+  return { signal: controller.signal, clear }
+}

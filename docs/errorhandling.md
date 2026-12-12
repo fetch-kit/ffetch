@@ -53,8 +53,10 @@ The error classes are shared between the root entrypoint and the plugin subpaths
 
 ### 4. Timeout
 
-- If the request times out (exceeds the `timeout` value), the client **throws a `TimeoutError`**.
-- Native `fetch` rejects a timed-out request with a `DOMException` named `TimeoutError`, not `AbortError`, and `ffetch` classifies that rejection as a `TimeoutError` too.
+- If the request exceeds the whole-request `timeout`, the client **throws a `TimeoutError`** with `timeoutScope: 'total'`. Total deadlines are never retried.
+- `attemptTimeout` creates a separate per-physical-attempt deadline. A classified attempt deadline produces `TimeoutError` with `timeoutScope: 'attempt'`. It is opt-in through `retryOnTimeout: true`, or through a custom `shouldRetry` policy.
+- The attempt timer starts immediately before the fetch handler and ends when the handler settles. It does not bound response-body consumption.
+- Native `fetch` rejects a timed-out request with a `DOMException` named `TimeoutError`, not `AbortError`, and `ffetch` classifies that rejection as a `TimeoutError` too. Manually constructed or custom-handler `TimeoutError` instances remain compatible with custom retry policies.
 - This happens regardless of the `throwOnHttpError` flag.
 
 ### 5. Abort
@@ -89,7 +91,7 @@ The error classes are shared between the root entrypoint and the plugin subpaths
 | The library's own `AbortError` or `TimeoutError`, or any other rejection carrying one of those names (a custom `fetchHandler`, another HTTP client)                                       | The library error as-is, otherwise normalized to `TimeoutError`/`AbortError` |
 | Anything else                                                                                                                                                                             | Left untouched -> `RetryLimitError` after the retries                        |
 
-Recognized cancellations and timeouts are never retried, because the aborted signal would only cancel the retry as well. Recognized network failures are retried like any other retryable failure.
+Recognized cancellations and expired whole-request deadlines are never retried. A classified per-attempt deadline may be retried only through `retryOnTimeout` or a custom `shouldRetry` policy. Legacy unscoped `TimeoutError` instances remain retryable only when a custom policy permits it. Recognized network failures are retried like any other retryable failure.
 
 ## Examples
 

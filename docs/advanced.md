@@ -171,15 +171,45 @@ const client = createClient({
     // Don't retry more than 3 times
     if (attempt > 3) return false
 
-    // Retry only on 503 Service Unavailable
-    return response?.status === 503
-
     // Custom logic based on error type
     if (error instanceof NetworkError) return true
-    if (error instanceof TimeoutError) return attempt <= 2
 
-    return false
+    // TimeoutScope distinguishes an attempt deadline from a whole-request deadline.
+    // A legacy, manually constructed TimeoutError has no automatic scope.
+    if (error instanceof TimeoutError) {
+      return (
+        error.timeoutScope === 'attempt' || error.timeoutScope === undefined
+      )
+    }
+
+    // Retry only on 503 Service Unavailable
+    return response?.status === 503
   },
+})
+```
+
+### Per-Attempt Timeout Retries
+
+```typescript
+const client = createClient({
+  timeout: 30_000,
+  attemptTimeout: 5_000,
+  retries: 2,
+  retryOnTimeout: true,
+})
+```
+
+`attemptTimeout` applies independently to each physical fetch attempt. `timeout` remains the whole-request cap and also covers retry delays. The attempt timer starts immediately before the fetch handler and is cleared when the attempt settles; it does not apply to response-body consumption.
+
+`retryOnTimeout` controls the built-in policy. A custom `shouldRetry` takes precedence for timeout decisions: it can allow an attempt timeout while the flag is false, or veto it while the flag is true. It cannot override caller cancellation or an expired whole-request deadline. A manually constructed `new TimeoutError(...)` remains a normal timeout error for custom policy compatibility.
+
+```typescript
+const client = createClient({
+  attemptTimeout: 5_000,
+  retries: 2,
+  shouldRetry: ({ error }) =>
+    error instanceof TimeoutError &&
+    (error.timeoutScope === 'attempt' || error.timeoutScope === undefined),
 })
 ```
 

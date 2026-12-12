@@ -58,7 +58,7 @@ ffetch uses a plugin architecture for optional features, so you only include wha
 
 ## Key Features
 
-- **Timeouts** – per-request or global
+- **Timeouts** – whole-request and optional per-attempt
 - **Retries** – exponential backoff + jitter
 - **Abort-aware retries** – aborting during backoff cancels immediately
 - **Plugin architecture** – extensible lifecycle-based plugins for optional behavior
@@ -137,6 +137,19 @@ if (!response.ok) {
 
 const users = (await response.json()) as User[]
 ```
+
+`timeout` remains the whole-request cap. To time each physical attempt independently and retry those attempt deadlines:
+
+```typescript
+const api = createClient({
+  timeout: 30_000,
+  attemptTimeout: 5_000,
+  retries: 2,
+  retryOnTimeout: true,
+})
+```
+
+A custom `shouldRetry` can allow or veto attempt timeout retries independently of `retryOnTimeout`; cancellation and the whole-request deadline always stop retries.
 
 ### Production Setup with Plugins
 

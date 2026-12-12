@@ -36,6 +36,8 @@ export function createClient<
 > {
   const {
     timeout: clientDefaultTimeout = 5_000,
+    attemptTimeout: clientDefaultAttemptTimeout = 0,
+    retryOnTimeout: clientDefaultRetryOnTimeout = false,
     retries: clientDefaultRetries = 0,
     retryDelay: clientDefaultRetryDelay = defaultDelay,
     shouldRetry: clientDefaultShouldRetry = defaultShouldRetry,
@@ -43,6 +45,8 @@ export function createClient<
     fetchHandler,
     plugins: inputPlugins = [] as unknown as TPlugins,
   } = opts
+
+  const clientCustomShouldRetry = typeof opts.shouldRetry !== 'undefined'
 
   const extensionDescriptors: PropertyDescriptorMap = Object.create(null)
 
@@ -98,6 +102,9 @@ export function createClient<
     plugins,
     defaults: {
       timeout: clientDefaultTimeout,
+      attemptTimeout: clientDefaultAttemptTimeout,
+      retryOnTimeout: clientDefaultRetryOnTimeout,
+      customShouldRetry: clientCustomShouldRetry,
       retries: clientDefaultRetries,
       retryDelay: clientDefaultRetryDelay,
       shouldRetry: clientDefaultShouldRetry,
