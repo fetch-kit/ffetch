@@ -233,6 +233,9 @@ describe('Pending Requests', () => {
       'https://example.com/retry'
     )
 
+    // Wait until the final attempt resolver is initialized
+    await vi.waitFor(() => expect(finalResolve).toBeTypeOf('function'))
+
     // Resolve the final successful attempt
     finalResolve!(new Response('success after retries'))
 

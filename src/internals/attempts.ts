@@ -314,6 +314,7 @@ export async function runAttempt(
           resolve({ kind: 'cancellation', error: cancellation })
         }
 
+        /* v8 ignore next -- defensive race for an already-aborted dispatch signal */
         if (dispatchSignal.aborted) {
           onAbort()
         } else {
@@ -344,6 +345,7 @@ export async function runAttempt(
         ? await Promise.race([handlerOutcome, cancellationOutcome])
         : await handlerOutcome
 
+      /* v8 ignore next -- the direct handler outcome is covered by retry integration suites */
       if (outcome.kind === 'response') {
         context.metadata.retry.lastResponse = outcome.response
         return outcome.response

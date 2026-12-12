@@ -1,6 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createClient } from '../../src/client.js'
 import { AbortError, RetryLimitError, TimeoutError } from '../../src/error.js'
+import {
+  cancelledSignalError,
+  createAttemptState,
+  runAttempt,
+} from '../../src/internals/attempts.js'
+import { createManagedTimeoutSignal } from '../../src/internals/signals.js'
+import type { PluginRequestContext } from '../../src/plugins.js'
 
 /**
  * The retry sequence the pipeline runs: which attempt is re-sent, in which
@@ -664,5 +671,238 @@ describe('Retry sequence', () => {
       (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
     )
     expect(calls).toBe(3)
+  })
+
+  it('uses caller, controller, total, and attempt precedence in cancelledSignalError', () => {
+    const controller = new AbortController()
+    controller.abort()
+    const userController = new AbortController()
+    userController.abort()
+    const totalController = new AbortController()
+    totalController.abort()
+    const attemptController = new AbortController()
+    attemptController.abort()
+
+    expect(
+      cancelledSignalError({
+        controller,
+        userSignal: userController.signal,
+        timeoutSignal: totalController.signal,
+        attemptTimeoutSignal: attemptController.signal,
+      })
+    ).toBeInstanceOf(AbortError)
+
+    expect(
+      cancelledSignalError({
+        controller: new AbortController(),
+        timeoutSignal: totalController.signal,
+        attemptTimeoutSignal: attemptController.signal,
+      })
+    ).toMatchObject({ timeoutScope: 'total' })
+
+    expect(
+      cancelledSignalError({
+        controller: new AbortController(),
+        attemptTimeoutSignal: attemptController.signal,
+      })
+    ).toMatchObject({ timeoutScope: 'attempt' })
+
+    const dispatchController = new AbortController()
+    dispatchController.abort()
+
+    const controllerWithDispatch = new AbortController()
+    controllerWithDispatch.abort()
+    expect(
+      cancelledSignalError({
+        controller: controllerWithDispatch,
+        dispatchSignal: dispatchController.signal,
+      })
+    ).toBeInstanceOf(AbortError)
+
+    expect(
+      cancelledSignalError({
+        controller: new AbortController(),
+        attemptTimeoutSignal: attemptController.signal,
+        dispatchSignal: dispatchController.signal,
+      })
+    ).toMatchObject({ timeoutScope: 'attempt' })
+
+    expect(
+      cancelledSignalError({
+        controller: new AbortController(),
+        dispatchSignal: dispatchController.signal,
+      })
+    ).toBeInstanceOf(AbortError)
+  })
+
+  it('covers a dispatch signal that aborts between dispatch checks', async () => {
+    let abortedReads = 0
+    const dispatchSignal = {
+      get aborted() {
+        abortedReads++
+        return abortedReads > 1
+      },
+      reason: new Error('dispatch cancelled'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as AbortSignal
+
+    const context = {
+      request: new Request('https://example.com'),
+      init: {},
+      state: Object.create(null),
+      metadata: {
+        startedAt: Date.now(),
+        timeoutMs: 0,
+        signals: {},
+        retry: { configuredRetries: 0, configuredDelay: 0, attempt: 0 },
+      },
+    } as PluginRequestContext
+
+    await expect(
+      runAttempt(
+        {
+          request: context.request,
+          body: null,
+          context,
+          signals: {
+            controller: new AbortController(),
+            dispatchSignal,
+          },
+          attemptTimeout: 0,
+          plugins: [],
+          handler: async () => new Response('ok'),
+          state: createAttemptState(),
+        },
+        1
+      )
+    ).rejects.toBeInstanceOf(AbortError)
+  })
+
+  it('does not cancel a response that wins resolution before a later abort', async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined)
+    let resolveHandler!: (response: Response) => void
+    global.fetch = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHandler = resolve
+        })
+    )
+
+    const controller = new AbortController()
+    const f = createClient({ attemptTimeout: 100, timeout: 1000 })
+    const promise = f('https://example.com/response-wins', {
+      signal: controller.signal,
+    })
+
+    await vi.waitFor(() => expect(resolveHandler).toBeTypeOf('function'))
+    resolveHandler(
+      new Response(new ReadableStream({ cancel }), { status: 200 })
+    )
+    await Promise.resolve()
+    controller.abort(new Error('cancelled after response won'))
+
+    await expect(promise).resolves.toBeInstanceOf(Response)
+    await Promise.resolve()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('clears a managed timeout when DOMException construction is unavailable', () => {
+    vi.stubGlobal(
+      'DOMException',
+      class {
+        constructor() {
+          throw new Error('DOMException unavailable')
+        }
+      }
+    )
+
+    try {
+      const managed = createManagedTimeoutSignal(100)
+      expect(managed.signal.aborted).toBe(false)
+      managed.clear()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('clears the attempt timer after a successful attempt', async () => {
+    global.fetch = vi.fn().mockResolvedValue(new Response('ok'))
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+
+    const f = createClient({ attemptTimeout: 100, timeout: 1000 })
+    await f('https://example.com/timer-cleanup')
+
+    expect(clearTimeoutSpy).toHaveBeenCalled()
+    clearTimeoutSpy.mockRestore()
+  })
+
+  it('reports a direct response outcome with an active dispatch signal', async () => {
+    const dispatchController = new AbortController()
+    const context = {
+      request: new Request('https://example.com'),
+      init: {},
+      state: Object.create(null),
+      metadata: {
+        startedAt: Date.now(),
+        timeoutMs: 0,
+        signals: {},
+        retry: { configuredRetries: 0, configuredDelay: 0, attempt: 0 },
+      },
+    } as PluginRequestContext
+
+    await expect(
+      runAttempt(
+        {
+          request: context.request,
+          body: null,
+          context,
+          signals: {
+            controller: new AbortController(),
+            dispatchSignal: dispatchController.signal,
+          },
+          attemptTimeout: 0,
+          plugins: [],
+          handler: async () => new Response('ok'),
+          state: createAttemptState(),
+        },
+        1
+      )
+    ).resolves.toBeInstanceOf(Response)
+  })
+
+  it('covers controller and attempt fallback branches when dispatch abort is observed late', () => {
+    const controller = new AbortController()
+    const controllerDispatch = {
+      get aborted() {
+        controller.abort()
+        return true
+      },
+      reason: undefined,
+    } as unknown as AbortSignal
+
+    expect(
+      cancelledSignalError({
+        controller,
+        dispatchSignal: controllerDispatch,
+      })
+    ).toBeInstanceOf(AbortError)
+
+    const attemptController = new AbortController()
+    const attemptDispatch = {
+      get aborted() {
+        attemptController.abort()
+        return true
+      },
+      reason: undefined,
+    } as unknown as AbortSignal
+
+    expect(
+      cancelledSignalError({
+        controller: new AbortController(),
+        attemptTimeoutSignal: attemptController.signal,
+        dispatchSignal: attemptDispatch,
+      })
+    ).toMatchObject({ timeoutScope: 'attempt' })
   })
 })
