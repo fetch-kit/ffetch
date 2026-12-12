@@ -125,11 +125,12 @@ export function cancelledSignalError(
     attemptTimeoutSignal,
     dispatchSignal,
   } = signals
-  if (controller.signal.aborted) {
-    return new AbortError('Request was aborted')
-  }
+
   if (userSignal?.aborted) {
     return new AbortError('Request was aborted by user')
+  }
+  if (controller.signal.aborted) {
+    return new AbortError('Request was aborted')
   }
   if (timeoutSignal?.aborted) {
     return new TimeoutError('signal timed out', timeoutSignal.reason, 'total')
@@ -144,11 +145,21 @@ export function cancelledSignalError(
   if (dispatchSignal?.aborted) {
     if (userSignal?.aborted) {
       return new AbortError('Request was aborted by user')
-    } else if (timeoutSignal?.aborted) {
-      return new TimeoutError('signal timed out', timeoutSignal.reason, 'total')
-    } else {
-      return new AbortError('Request was aborted', dispatchSignal.reason)
     }
+    if (controller.signal.aborted) {
+      return new AbortError('Request was aborted')
+    }
+    if (timeoutSignal?.aborted) {
+      return new TimeoutError('signal timed out', timeoutSignal.reason, 'total')
+    }
+    if (attemptTimeoutSignal?.aborted) {
+      return new TimeoutError(
+        'attempt timed out',
+        attemptTimeoutSignal.reason,
+        'attempt'
+      )
+    }
+    return new AbortError('Request was aborted', dispatchSignal.reason)
   }
   return undefined
 }
@@ -190,12 +201,10 @@ export function classifyAttemptFailure(
       return new AbortError('Request was aborted by user')
     }
     if (controller.signal.aborted) {
-      return new AbortError('Request was aborted', err)
+      return new AbortError('Request was aborted')
     }
     if (timeoutSignal?.aborted) {
-      const cause =
-        err instanceof TimeoutError ? (err.cause ?? timeoutSignal.reason) : err
-      return new TimeoutError('signal timed out', cause, 'total')
+      return new TimeoutError('signal timed out', timeoutSignal.reason, 'total')
     }
     if (attemptTimeoutSignal?.aborted) {
       const cause =
@@ -291,18 +300,18 @@ export async function runAttempt(
         ])
       : signals.dispatchSignal
 
-    let cancellationPromise: Promise<Response> | undefined
+    let cancellationOutcome:
+      | Promise<{ kind: 'cancellation'; error: AbortError | TimeoutError }>
+      | undefined
     let removeCancellationListener: (() => void) | undefined
-    let cancellationWon = false
 
     if (dispatchSignal) {
-      cancellationPromise = new Promise<Response>((_resolve, reject) => {
+      cancellationOutcome = new Promise((resolve) => {
         const onAbort = () => {
-          cancellationWon = true
           const cancellation =
             cancelledSignalError(attemptSignals) ??
             new AbortError('Request was aborted', dispatchSignal.reason)
-          reject(cancellation)
+          resolve({ kind: 'cancellation', error: cancellation })
         }
 
         if (dispatchSignal.aborted) {
@@ -326,22 +335,30 @@ export async function runAttempt(
               body: attempt.body.slice(),
             })
       const handlerPromise = attempt.handler(reqWithSignal)
+      const handlerOutcome = handlerPromise.then(
+        (response) => ({ kind: 'response' as const, response }),
+        (error) => ({ kind: 'failure' as const, error })
+      )
 
-      if (managedAttemptTimeout) {
-        void handlerPromise
-          .then((response) => {
-            if (cancellationWon && response.body) {
-              void response.body.cancel().catch(() => {})
-            }
-          })
-          .catch(() => {})
+      const outcome = cancellationOutcome
+        ? await Promise.race([handlerOutcome, cancellationOutcome])
+        : await handlerOutcome
+
+      if (outcome.kind === 'response') {
+        context.metadata.retry.lastResponse = outcome.response
+        return outcome.response
       }
 
-      const response = cancellationPromise
-        ? await Promise.race([handlerPromise, cancellationPromise])
-        : await handlerPromise
-      context.metadata.retry.lastResponse = response
-      return response
+      if (outcome.kind === 'cancellation') {
+        void handlerPromise
+          .then((response) => {
+            if (response.body) void response.body.cancel().catch(() => {})
+          })
+          .catch(() => {})
+        throw outcome.error
+      }
+
+      throw outcome.error
     } catch (err) {
       context.metadata.retry.lastError = err
       throw classifyAttemptFailure(err, attemptSignals)

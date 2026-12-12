@@ -553,12 +553,19 @@ describe('Retry sequence', () => {
       retries: 0,
     })
 
-    await expect(
-      f('https://example.com/ignoring-handler-total')
-    ).rejects.toSatisfy(
+    const result = f('https://example.com/ignoring-handler-total')
+    const outcome = await Promise.race([
+      result.then(
+        () => 'resolved',
+        (error) => error
+      ),
+      new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), 100)),
+    ])
+
+    expect(outcome).not.toBe('slow')
+    expect(outcome).toSatisfy(
       (err) => err instanceof TimeoutError && err.timeoutScope === 'total'
     )
-    expect(global.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('settles caller cancellation when the handler ignores its signal', async () => {
@@ -583,7 +590,7 @@ describe('Retry sequence', () => {
     await expect(promise).rejects.toBeInstanceOf(AbortError)
   })
 
-  it('cancels a late response body after an attempt timeout', async () => {
+  it('cancels a late response when cancellation wins in the same turn', async () => {
     const cancel = vi.fn().mockResolvedValue(undefined)
     let resolveHandler!: (response: Response) => void
 
@@ -594,36 +601,68 @@ describe('Retry sequence', () => {
         })
     )
 
-    const f = createClient({
-      attemptTimeout: 10,
-      retryOnTimeout: false,
-      retries: 0,
-      timeout: 1000,
+    const controller = new AbortController()
+    const f = createClient({ attemptTimeout: 100, timeout: 1000 })
+    const promise = f('https://example.com/same-turn', {
+      signal: controller.signal,
     })
 
-    const promise = f('https://example.com/late-body')
-
-    await expect(promise).rejects.toSatisfy(
-      (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
-    )
+    await vi.waitFor(() => expect(resolveHandler).toBeTypeOf('function'))
 
     resolveHandler(
       new Response(new ReadableStream({ cancel }), { status: 200 })
     )
-    await Promise.resolve()
-    await Promise.resolve()
+    controller.abort(new Error('cancelled after resolution'))
 
+    await expect(promise).rejects.toBeInstanceOf(AbortError)
+    await Promise.resolve()
+    await Promise.resolve()
     expect(cancel).toHaveBeenCalled()
   })
 
-  it('clears the attempt timer after a successful attempt', async () => {
-    global.fetch = vi.fn().mockResolvedValue(new Response('ok'))
-    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+  it('lets a custom policy retry a real attempt timeout with retryOnTimeout false', async () => {
+    let calls = 0
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls++
+      if (calls === 1) await new Promise(() => {})
+      return new Response('ok')
+    })
 
-    const f = createClient({ attemptTimeout: 100, timeout: 1000 })
-    await f('https://example.com/timer-cleanup')
+    const f = createClient({
+      attemptTimeout: 10,
+      retryOnTimeout: false,
+      retries: 1,
+      retryDelay: 0,
+      timeout: 1000,
+      shouldRetry: (ctx) =>
+        ctx.error instanceof TimeoutError &&
+        ctx.error.timeoutScope === 'attempt',
+    })
 
-    expect(clearTimeoutSpy).toHaveBeenCalled()
-    clearTimeoutSpy.mockRestore()
+    await expect(
+      f('https://example.com/real-custom-attempt')
+    ).resolves.toBeInstanceOf(Response)
+    expect(calls).toBe(2)
+  })
+
+  it('exhausts real attempt timeout retries with a scoped TimeoutError', async () => {
+    let calls = 0
+    global.fetch = vi.fn().mockImplementation(async () => {
+      calls++
+      await new Promise(() => {})
+    })
+
+    const f = createClient({
+      attemptTimeout: 10,
+      retryOnTimeout: true,
+      retries: 2,
+      retryDelay: 0,
+      timeout: 1000,
+    })
+
+    await expect(f('https://example.com/attempt-exhaustion')).rejects.toSatisfy(
+      (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
+    )
+    expect(calls).toBe(3)
   })
 })

@@ -51,7 +51,7 @@ describe('retry and hedge composition fuzzing', () => {
       retries: 0,
       hooks: { onError },
       plugins: [hedgePlugin({ delay: 1, maxHedges: 1 })],
-      fetchHandler: async () => {
+      fetchHandler: async (): Promise<Response> => {
         const attempt = calls++
         if (attempt === 0) {
           return new Promise<Response>((resolve) => {
@@ -394,5 +394,38 @@ describe('retry and hedge composition fuzzing', () => {
       ),
       { numRuns: 500 }
     )
+  })
+
+  it('gives each hedge branch an independent attempt timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      const client = createClient({
+        timeout: 1000,
+        attemptTimeout: 10,
+        retries: 0,
+        retryDelay: 0,
+        plugins: [hedgePlugin({ delay: 5, maxHedges: 1 })],
+        fetchHandler: async () => {
+          calls++
+          await new Promise<Response>(() => {})
+          return new Response('unreachable')
+        },
+      })
+
+      const result = client('https://example.com/independent-hedge-timeouts')
+      const assertion = expect(result).rejects.toSatisfy(
+        (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
+      )
+
+      await vi.advanceTimersByTimeAsync(5)
+      expect(calls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(10)
+      await assertion
+      expect(calls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

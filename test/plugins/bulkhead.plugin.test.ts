@@ -290,4 +290,48 @@ describe('bulkhead plugin', () => {
     const plugin = bulkheadPlugin({ maxConcurrent: 2, order: 11 })
     expect(plugin.order).toBe(11)
   })
+
+  it('starts attempt timeout only after bulkhead admission', async () => {
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      const fetchHandler = vi.fn(async (): Promise<Response> => {
+        calls++
+        await new Promise<Response>(() => {})
+        return new Response('unreachable')
+      })
+
+      const client = createClient({
+        attemptTimeout: 50,
+        timeout: 1000,
+        retries: 0,
+        fetchHandler,
+        plugins: [bulkheadPlugin({ maxConcurrent: 1, maxQueue: 1 })],
+      })
+
+      const first = client('https://example.com/bulkhead-first')
+      await vi.advanceTimersByTimeAsync(49)
+      expect(calls).toBe(1)
+
+      const second = client('https://example.com/bulkhead-second')
+      const firstAssertion = expect(first).rejects.toSatisfy(
+        (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
+      )
+
+      const secondAssertion = expect(second).rejects.toSatisfy(
+        (err) => err instanceof TimeoutError && err.timeoutScope === 'attempt'
+      )
+
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.resolve()
+
+      await firstAssertion
+      expect(calls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(50)
+      await secondAssertion
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
