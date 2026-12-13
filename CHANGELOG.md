@@ -1,5 +1,11 @@
 # ffetch
 
+## 5.8.0
+
+### Minor Changes
+
+- d1ee27a: Add optional per-attempt timeouts and opt-in retry behavior for attempt timeout failures while preserving the existing whole-request timeout semantics.
+
 ## 5.7.1
 
 ### Patch Changes
